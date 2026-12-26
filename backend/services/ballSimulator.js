@@ -1,4 +1,3 @@
-
 const Match = require("../models/Match");
 const Ball = require("../models/Ball");
 
@@ -43,7 +42,8 @@ const startBallSimulator = async (io) => {
             tossDecision,
             battingFirst,
             status: "live",
-            currentInnings: 1
+            currentInnings: 1,
+            lastSeq: 0
         });
 
         console.log(
@@ -53,9 +53,6 @@ const startBallSimulator = async (io) => {
         console.log(`${battingFirst} will bat first`);
     }
 
-    // Backfill toss information for an older demo match.
-    // This is done only once, so restarting the server
-    // does not randomly change the toss result.
     if (
         !match.tossWinner ||
         !match.tossDecision ||
@@ -67,10 +64,35 @@ const startBallSimulator = async (io) => {
 
         await match.save();
 
-        console.log(
-            `Existing match toss initialized: ${match.team1} won and chose to bat`
-        );
+        console.log("Existing match toss initialized");
     }
+
+    // Synchronize sequence counter with the latest saved ball.
+    const latestBall = await Ball.findOne({
+        matchId: "demo"
+    })
+        .sort({ seq: -1 })
+        .select("seq")
+        .lean();
+
+    const latestSeq = latestBall
+        ? Number(latestBall.seq)
+        : 0;
+
+    await Match.updateOne(
+        { matchId: "demo" },
+        {
+            $max: {
+                lastSeq: latestSeq
+            }
+        }
+    );
+
+    match = await Match.findOne({ matchId: "demo" });
+
+    console.log(
+        `Sequence synchronized. Latest saved ball: ${latestSeq}, Match counter: ${match.lastSeq}`
+    );
 
     if (match.status === "completed") {
         match.currentInnings = (match.currentInnings || 1) + 1;
@@ -112,7 +134,7 @@ const startBallSimulator = async (io) => {
         isProcessing = true;
 
         try {
-            const currentMatch = await Match.findOne({
+            let currentMatch = await Match.findOne({
                 matchId: "demo"
             });
 
@@ -120,6 +142,27 @@ const startBallSimulator = async (io) => {
                 console.error("Demo match not found");
                 return;
             }
+
+            // Check the latest saved ball again before reserving a sequence.
+            const latestSavedBall = await Ball.findOne({
+                matchId: "demo"
+            })
+                .sort({ seq: -1 })
+                .select("seq")
+                .lean();
+
+            const latestSavedSeq = latestSavedBall
+                ? Number(latestSavedBall.seq)
+                : 0;
+
+            await Match.updateOne(
+                { matchId: "demo" },
+                {
+                    $max: {
+                        lastSeq: latestSavedSeq
+                    }
+                }
+            );
 
             // Start a new innings after 20 overs or 10 wickets.
             if (
@@ -163,7 +206,27 @@ const startBallSimulator = async (io) => {
                 Math.floor(Math.random() * outcomes.length)
             ];
 
-            const seq = currentMatch.lastSeq + 1;
+            // Atomically reserve the next sequence number.
+            const reservedMatch = await Match.findOneAndUpdate(
+                { matchId: "demo" },
+                {
+                    $inc: {
+                        lastSeq: 1
+                    }
+                },
+                {
+                    new: true
+                }
+            );
+
+            if (!reservedMatch) {
+                throw new Error("Could not reserve ball sequence");
+            }
+
+            const seq = reservedMatch.lastSeq;
+
+            currentMatch.lastSeq = seq;
+
             const legalBallsBefore = currentMatch.legalBalls;
             const overIndex = Math.floor(legalBallsBefore / 6);
 
@@ -199,7 +262,6 @@ const startBallSimulator = async (io) => {
 
             currentMatch.wickets += outcome.isWicket ? 1 : 0;
             currentMatch.legalBalls += outcome.isLegal ? 1 : 0;
-            currentMatch.lastSeq = seq;
 
             currentMatch.currentOver = Math.floor(
                 currentMatch.legalBalls / 6
@@ -254,6 +316,9 @@ const startBallSimulator = async (io) => {
                     if (!socket) continue;
 
                     if (socket.data.replaying) {
+                        socket.data.pendingBalls =
+                            socket.data.pendingBalls || [];
+
                         socket.data.pendingBalls.push(liveEvent);
                     } else if (seq > (socket.data.lastSeq || 0)) {
                         socket.emit("ball", liveEvent);
@@ -277,7 +342,12 @@ const startBallSimulator = async (io) => {
                     wickets: currentMatch.wickets,
                     legalBalls: currentMatch.legalBalls
                 }
-            );
+            ).catch((error) => {
+                console.error(
+                    "Commentary generation error:",
+                    error.message
+                );
+            });
 
             // Score predictions after a completed over.
             const overCompleted =
@@ -311,6 +381,8 @@ const startBallSimulator = async (io) => {
         }
 
     }, 3000);
+
+    return timer;
 };
 
 module.exports = startBallSimulator;
