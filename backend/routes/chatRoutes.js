@@ -17,6 +17,9 @@ const router = express.Router();
 
 const messageTracker = new Map();
 
+const MESSAGE_LIMIT = 5;
+const TIME_WINDOW = 10000;
+
 // POST: Send and moderate chat message
 router.post(
     "/:id/chat",
@@ -55,24 +58,21 @@ router.post(
                 });
             }
 
-            // Rate limit: 5 attempts per 10 seconds
             const now = Date.now();
             const userKey = String(userId);
 
+            // Check successful messages only.
             const recentMessages = (
                 messageTracker.get(userKey) || []
-            ).filter((time) => now - time < 10000);
+            ).filter(
+                (time) => now - time < TIME_WINDOW
+            );
 
-            if (recentMessages.length >= 5) {
+            if (recentMessages.length >= MESSAGE_LIMIT) {
                 return res.status(429).json({
-                    message: "Message limit reached. Try again later."
+                    message: "You have reached the message limit. Please wait 10 seconds."
                 });
             }
-
-            messageTracker.set(userKey, [
-                ...recentMessages,
-                now
-            ]);
 
             // Step 1: Local NLP moderation
             let nlpResult;
@@ -86,7 +86,13 @@ router.post(
                 );
 
                 return res.status(503).json({
-                    message: "Local moderation is unavailable. Please try again."
+                    message: "Message moderation is temporarily unavailable. Please try again."
+                });
+            }
+
+            if (!nlpResult || !nlpResult.category) {
+                return res.status(503).json({
+                    message: "Could not verify message moderation."
                 });
             }
 
@@ -95,7 +101,7 @@ router.post(
                 nlpResult.category
             );
 
-            // Step 2: Only flagged or uncertain messages go to Groq
+            // Step 2: Send flagged messages to Groq
             if (nlpResult.category !== "SAFE") {
                 let aiDecision;
 
@@ -132,7 +138,7 @@ ${JSON.stringify(cleanText)}
 
                     const result = await generateGroqResponse(prompt);
 
-                    aiDecision = result
+                    aiDecision = String(result)
                         .trim()
                         .toUpperCase()
                         .replace(/[^A-Z]/g, "");
@@ -144,7 +150,7 @@ ${JSON.stringify(cleanText)}
                     );
 
                     return res.status(503).json({
-                        message: "Groq moderation is temporarily unavailable. Please try again."
+                        message: "AI moderation is temporarily unavailable. Please try again."
                     });
                 }
 
@@ -164,7 +170,7 @@ ${JSON.stringify(cleanText)}
                 }
             }
 
-            // Step 3: Save accepted message
+            // Step 3: Find user
             const user = await User.findById(userId);
 
             if (!user) {
@@ -173,6 +179,7 @@ ${JSON.stringify(cleanText)}
                 });
             }
 
+            // Step 4: Save accepted message
             const chat = await Chat.create({
                 matchId: req.params.id,
                 userId,
@@ -181,7 +188,31 @@ ${JSON.stringify(cleanText)}
                 isModerated: true
             });
 
-            // Step 4: Broadcast to connected fans
+            // Count only successfully saved messages.
+            const updatedMessages = [
+                ...recentMessages,
+                Date.now()
+            ];
+
+            messageTracker.set(
+                userKey,
+                updatedMessages
+            );
+
+            // Remove expired entries for inactive users.
+            for (const [key, timestamps] of messageTracker.entries()) {
+                const activeTimestamps = timestamps.filter(
+                    (time) => Date.now() - time < TIME_WINDOW
+                );
+
+                if (activeTimestamps.length === 0) {
+                    messageTracker.delete(key);
+                } else {
+                    messageTracker.set(key, activeTimestamps);
+                }
+            }
+
+            // Step 5: Broadcast to connected fans
             const io = req.app.get("io");
 
             if (io) {
@@ -201,7 +232,10 @@ ${JSON.stringify(cleanText)}
             });
 
         } catch (error) {
-            console.error("Chat error:", error.message);
+            console.error(
+                "Chat error:",
+                error
+            );
 
             return res.status(500).json({
                 message: "Failed to send chat message"
@@ -225,7 +259,10 @@ router.get("/:id/chat", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Get chat error:", error.message);
+        console.error(
+            "Get chat error:",
+            error.message
+        );
 
         return res.status(500).json({
             message: "Failed to fetch chat messages"
