@@ -1,23 +1,86 @@
 
 const Match = require("../models/Match");
 const Ball = require("../models/Ball");
+
 const scorePredictions = require("./scorePredictions");
+const generateCommentary = require("./commentaryService");
+
+const getBattingTeam = (match, innings) => {
+    if (innings % 2 === 1) {
+        return match.battingFirst;
+    }
+
+    return match.battingFirst === match.team1
+        ? match.team2
+        : match.team1;
+};
 
 const startBallSimulator = async (io) => {
     let match = await Match.findOne({ matchId: "demo" });
 
     if (!match) {
+        const team1 = "India";
+        const team2 = "Australia";
+
+        const tossWinner =
+            Math.random() < 0.5 ? team1 : team2;
+
+        const tossDecision =
+            Math.random() < 0.5 ? "bat" : "bowl";
+
+        const battingFirst =
+            tossDecision === "bat"
+                ? tossWinner
+                : tossWinner === team1
+                    ? team2
+                    : team1;
+
         match = await Match.create({
             matchId: "demo",
-            team1: "India",
-            team2: "Australia",
-            status: "live"
+            team1,
+            team2,
+            tossWinner,
+            tossDecision,
+            battingFirst,
+            status: "live",
+            currentInnings: 1
         });
+
+        console.log(
+            `Toss: ${tossWinner} won the toss and chose to ${tossDecision}`
+        );
+
+        console.log(`${battingFirst} will bat first`);
+    }
+
+    // Backfill toss information for an older demo match.
+    // This is done only once, so restarting the server
+    // does not randomly change the toss result.
+    if (
+        !match.tossWinner ||
+        !match.tossDecision ||
+        !match.battingFirst
+    ) {
+        match.tossWinner = match.team1;
+        match.tossDecision = "bat";
+        match.battingFirst = match.team1;
+
+        await match.save();
+
+        console.log(
+            `Existing match toss initialized: ${match.team1} won and chose to bat`
+        );
     }
 
     if (match.status === "completed") {
-        console.log("Demo match is already completed");
-        return;
+        match.currentInnings = (match.currentInnings || 1) + 1;
+        match.totalRuns = 0;
+        match.wickets = 0;
+        match.legalBalls = 0;
+        match.currentOver = 0;
+        match.status = "live";
+
+        await match.save();
     }
 
     match.status = "live";
@@ -53,20 +116,46 @@ const startBallSimulator = async (io) => {
                 matchId: "demo"
             });
 
-            if (!currentMatch || currentMatch.status !== "live") {
-                clearInterval(timer);
+            if (!currentMatch) {
+                console.error("Demo match not found");
                 return;
             }
 
+            // Start a new innings after 20 overs or 10 wickets.
             if (
                 currentMatch.legalBalls >= 120 ||
                 currentMatch.wickets >= 10
             ) {
-                currentMatch.status = "completed";
+                const previousOver = Math.floor(
+                    Math.max(0, currentMatch.legalBalls - 1) / 6
+                );
+
+                try {
+                    await scorePredictions(
+                        "demo",
+                        currentMatch.currentInnings,
+                        previousOver
+                    );
+                } catch (error) {
+                    console.error(
+                        "Final over scoring error:",
+                        error.message
+                    );
+                }
+
+                currentMatch.currentInnings += 1;
+                currentMatch.totalRuns = 0;
+                currentMatch.wickets = 0;
+                currentMatch.legalBalls = 0;
+                currentMatch.currentOver = 0;
+                currentMatch.status = "live";
+
                 await currentMatch.save();
 
-                clearInterval(timer);
-                console.log("Demo match completed");
+                console.log(
+                    `Starting innings ${currentMatch.currentInnings}`
+                );
+
                 return;
             }
 
@@ -76,8 +165,17 @@ const startBallSimulator = async (io) => {
 
             const seq = currentMatch.lastSeq + 1;
             const legalBallsBefore = currentMatch.legalBalls;
-
             const overIndex = Math.floor(legalBallsBefore / 6);
+
+            const battingTeam = getBattingTeam(
+                currentMatch,
+                currentMatch.currentInnings
+            );
+
+            const bowlingTeam =
+                battingTeam === currentMatch.team1
+                    ? currentMatch.team2
+                    : currentMatch.team1;
 
             const newBall = await Ball.create({
                 matchId: "demo",
@@ -85,38 +183,65 @@ const startBallSimulator = async (io) => {
                 innings: currentMatch.currentInnings,
                 over: overIndex,
                 ball: (legalBallsBefore % 6) + 1,
-                batsman: "Indian Batter",
-                bowler: "Australian Bowler",
+
+                batsman: `${battingTeam} Batter`,
+                bowler: `${bowlingTeam} Bowler`,
+
                 runs: outcome.runs,
                 extras: outcome.extras,
                 isLegal: outcome.isLegal,
                 isWicket: outcome.isWicket
             });
 
+            // Update scoreboard.
             currentMatch.totalRuns +=
                 outcome.runs + outcome.extras;
 
             currentMatch.wickets += outcome.isWicket ? 1 : 0;
-
             currentMatch.legalBalls += outcome.isLegal ? 1 : 0;
-
             currentMatch.lastSeq = seq;
 
             currentMatch.currentOver = Math.floor(
                 currentMatch.legalBalls / 6
             );
 
-            if (
-                currentMatch.legalBalls >= 120 ||
-                currentMatch.wickets >= 10
-            ) {
-                currentMatch.status = "completed";
-            }
-
             await currentMatch.save();
 
-            // Send the new ball to connected fans
             const ballData = newBall.toObject();
+
+            const runRate = currentMatch.legalBalls > 0
+                ? Number(
+                    (
+                        currentMatch.totalRuns /
+                        (currentMatch.legalBalls / 6)
+                    ).toFixed(2)
+                )
+                : 0;
+
+            const liveEvent = {
+                type: "ball",
+                ...ballData,
+
+                totalRuns: currentMatch.totalRuns,
+                wickets: currentMatch.wickets,
+                legalBalls: currentMatch.legalBalls,
+
+                currentInnings: currentMatch.currentInnings,
+                innings: currentMatch.currentInnings,
+                currentOver: currentMatch.currentOver,
+
+                runRate,
+
+                team1: currentMatch.team1,
+                team2: currentMatch.team2,
+
+                tossWinner: currentMatch.tossWinner,
+                tossDecision: currentMatch.tossDecision,
+                battingFirst: currentMatch.battingFirst,
+
+                battingTeam
+            };
+
             const room = "match:demo";
 
             const connectedSockets =
@@ -129,23 +254,32 @@ const startBallSimulator = async (io) => {
                     if (!socket) continue;
 
                     if (socket.data.replaying) {
-                        socket.data.pendingBalls.push(ballData);
+                        socket.data.pendingBalls.push(liveEvent);
                     } else if (seq > (socket.data.lastSeq || 0)) {
-                        socket.emit("ball", {
-                            type: "ball",
-                            ...ballData
-                        });
-
+                        socket.emit("ball", liveEvent);
                         socket.data.lastSeq = seq;
                     }
                 }
             }
 
             console.log(
-                `Ball ${seq}: ${currentMatch.totalRuns}/${currentMatch.wickets}`
+                `Innings ${currentMatch.currentInnings} | Ball ${seq}: ` +
+                `${currentMatch.totalRuns}/${currentMatch.wickets} | ` +
+                `Batting: ${battingTeam}`
             );
 
-            // Score predictions after six legal balls
+            // AI commentary runs independently.
+            generateCommentary(
+                io,
+                ballData,
+                {
+                    totalRuns: currentMatch.totalRuns,
+                    wickets: currentMatch.wickets,
+                    legalBalls: currentMatch.legalBalls
+                }
+            );
+
+            // Score predictions after a completed over.
             const overCompleted =
                 outcome.isLegal &&
                 currentMatch.legalBalls > 0 &&
@@ -162,23 +296,16 @@ const startBallSimulator = async (io) => {
                     console.log(
                         `Predictions scored for over ${overIndex + 1}`
                     );
-
-                } catch (scoreError) {
+                } catch (error) {
                     console.error(
                         "Prediction scoring error:",
-                        scoreError.message
+                        error.message
                     );
                 }
             }
 
-            if (currentMatch.status === "completed") {
-                clearInterval(timer);
-                console.log("Demo match completed");
-            }
-
         } catch (err) {
             console.error("Simulator error:", err.message);
-
         } finally {
             isProcessing = false;
         }

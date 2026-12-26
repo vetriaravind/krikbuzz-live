@@ -7,3 +7,7 @@ build/
 coverage/
 *.log
 .DS_Store
+
+backend/testGemini.js
+backend/testGroq.js
+backend/scripts/createAdmin.js

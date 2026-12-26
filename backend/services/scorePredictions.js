@@ -13,17 +13,23 @@ const scorePredictions = async (matchId, innings, over) => {
         matchId,
         innings,
         over
-    });
+    }).sort({ seq: 1 });
 
-    if (balls.length === 0) return;
+    const legalBalls = balls.filter(
+        (ball) => ball.isLegal
+    ).length;
+
+    if (legalBalls < 6) return;
 
     const totalRuns = balls.reduce(
-        (sum, ball) => sum + ball.runs + ball.extras,
+        (sum, ball) =>
+            sum +
+            Number(ball.runs || 0) +
+            Number(ball.extras || 0),
         0
     );
 
     const actualBucket = getBucket(totalRuns);
-
     const buckets = ["0-5", "6-10", "11+"];
 
     const predictions = await Prediction.find({
@@ -34,7 +40,10 @@ const scorePredictions = async (matchId, innings, over) => {
     });
 
     for (const prediction of predictions) {
-        const predictedIndex = buckets.indexOf(prediction.bucket);
+        const predictedIndex = buckets.indexOf(
+            prediction.bucket
+        );
+
         const actualIndex = buckets.indexOf(actualBucket);
 
         const difference = Math.abs(
@@ -51,7 +60,7 @@ const scorePredictions = async (matchId, innings, over) => {
     }
 
     console.log(
-        `Over ${over + 1} scored. Actual runs: ${totalRuns}, bucket: ${actualBucket}`
+        `Over ${over + 1} scored. Runs: ${totalRuns}, bucket: ${actualBucket}`
     );
 };
 
