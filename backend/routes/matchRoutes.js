@@ -72,6 +72,15 @@ const getPredefinedAnswer = (question, facts) => {
             : unavailable;
     }
 
+    // CURRENT BOWLER
+    if (
+        /\b(who is bowling|who's bowling|who is the bowler|current bowler|bowler now|who is playing now bowling|who is bowling now)\b/.test(text)
+    ) {
+        return facts.currentBowler
+            ? `${facts.currentBowler} is bowling now.`
+            : unavailable;
+    }
+
     // CURRENT BOWLING TEAM
     if (
         /\b(which team is bowling now|who is bowling now|current bowling team|which team is bowling|who is bowling)\b/.test(text)
@@ -423,6 +432,9 @@ router.post("/:id/ask", async (req, res) => {
 
             battingTeam,
             bowlingTeam,
+
+            // CURRENT BOWLER FROM LATEST SAVED DELIVERY
+            currentBowler: lastBall?.bowler || null,
 
             status: match.status,
             currentInnings: match.currentInnings,
