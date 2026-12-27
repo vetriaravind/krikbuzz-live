@@ -1,7 +1,13 @@
 
-const generateAIResponse = require("./aiProviderService");
-
 const templates = {
+    0: [
+        "A dot ball. No runs added.",
+        "Good delivery. The batter finds no runs.",
+        "The fielding side keeps things tight.",
+        "No run from that delivery.",
+        "A quiet ball. Score remains unchanged."
+    ],
+
     1: [
         "A quick single. One run added.",
         "Good running between the wickets for one.",
@@ -28,6 +34,13 @@ const templates = {
         "A productive shot brings two runs."
     ],
 
+    3: [
+        "Excellent running. Three runs added.",
+        "They run hard and collect three.",
+        "Good placement brings three runs.",
+        "Three runs taken with quick running."
+    ],
+
     4: [
         "FOUR! The ball races away to the boundary.",
         "Beautiful timing. That's four runs!",
@@ -38,32 +51,47 @@ const templates = {
         "FOUR! The batting side gets a boundary.",
         "A lovely boundary to the scoreboard.",
         "Four runs added with a fine shot.",
-        "FOUR! That is well played.",
-        "A powerful shot finds the boundary.",
-        "The batter collects a valuable four.",
-        "FOUR! Excellent connection.",
-        "A boundary brings excitement to the crowd.",
-        "Well struck. That's another four.",
-        "The fielders cannot stop that boundary.",
-        "FOUR! A fantastic scoring shot.",
-        "A clean hit sends the ball away for four.",
-        "Four runs from that delivery.",
-        "The scoreboard moves with a boundary."
+        "FOUR! That is well played."
+    ],
+
+    6: [
+        "SIX! A maximum from that delivery.",
+        "Huge hit! The ball sails over the boundary.",
+        "SIX! Incredible power from the batter.",
+        "A massive six. The crowd is on its feet!",
+        "Straight into the stands. Six runs!",
+        "What a hit! That's a maximum."
+    ],
+
+    wicket: [
+        "WICKET! The batting side loses a wicket.",
+        "OUT! A breakthrough for the bowling side.",
+        "The batter is dismissed. A big moment in the match.",
+        "WICKET! The fielding side celebrates.",
+        "A crucial breakthrough for the bowling team."
+    ],
+
+    extra: [
+        "An extra run added to the scoreboard.",
+        "The batting side benefits from an extra.",
+        "An additional run goes to the batting team."
     ]
 };
 
-const recentTemplates = {
-    1: [],
-    2: [],
-    4: []
-};
+const recentTemplates = {};
 
-const selectTemplate = (runs) => {
-    const options = templates[runs];
+const selectTemplate = (category) => {
+    const options = templates[category];
 
-    if (!options) return null;
+    if (!options || options.length === 0) {
+        return "The match continues.";
+    }
 
-    const recent = recentTemplates[runs];
+    if (!recentTemplates[category]) {
+        recentTemplates[category] = [];
+    }
+
+    const recent = recentTemplates[category];
 
     const available = options.filter(
         item => !recent.includes(item)
@@ -85,83 +113,26 @@ const selectTemplate = (runs) => {
     return selected;
 };
 
-const getFallbackCommentary = (ball) => {
-    if (ball.isWicket) {
-        return "WICKET! The batting side loses a wicket.";
-    }
-
-    if (Number(ball.runs) === 6) {
-        return "SIX! A maximum from that delivery.";
-    }
-
-    return "An important moment in the match.";
-};
-
 const generateCommentary = async (io, ball, scoreboard) => {
     try {
-        let commentary = null;
-
         const runs = Number(ball.runs || 0);
         const extras = Number(ball.extras || 0);
 
-        // Local templates for normal scoring shots.
-        if (
-            ball.isLegal &&
-            extras === 0 &&
-            [1, 2, 4].includes(runs) &&
-            !ball.isWicket
-        ) {
-            commentary = selectTemplate(runs);
+        let category;
+
+        if (ball.isWicket) {
+            category = "wicket";
+        } else if (runs === 6 && extras === 0) {
+            category = 6;
+        } else if (runs === 4 && extras === 0) {
+            category = 4;
+        } else if (extras > 0) {
+            category = "extra";
+        } else {
+            category = runs;
         }
 
-        // Gemini primary, Groq fallback for sixes and wickets.
-        else if (
-            ball.isWicket ||
-            (runs === 6 && extras === 0)
-        ) {
-            try {
-                const prompt = `
-You are a professional cricket commentator.
-
-Generate one exciting commentary sentence.
-
-Use ONLY the supplied facts.
-Never invent player actions, dismissal types or match statistics.
-Keep the commentary under 25 words.
-
-Runs: ${runs}
-Extras: ${extras}
-Wicket: ${Boolean(ball.isWicket)}
-Batsman: ${ball.batsman || "Unknown"}
-Bowler: ${ball.bowler || "Unknown"}
-Innings: ${ball.innings}
-Over: ${ball.over + 1}
-Ball: ${ball.ball}
-Score: ${scoreboard.totalRuns}/${scoreboard.wickets}
-
-Return only the commentary sentence.
-`;
-
-                const result = await generateAIResponse(prompt);
-
-                commentary = result.text;
-
-                console.log(
-                    `Commentary provider for ball ${ball.seq}: ${result.provider}`
-                );
-
-            } catch (aiError) {
-                console.error(
-                    "AI commentary unavailable:",
-                    aiError.message
-                );
-
-                commentary = getFallbackCommentary(ball);
-            }
-        }
-
-        // No commentary for ordinary dot balls or unsupported extras.
-        if (!commentary) return;
+        const commentary = selectTemplate(category);
 
         io.to(`match:${ball.matchId}`).emit("commentary", {
             type: "commentary",
@@ -173,7 +144,7 @@ Return only the commentary sentence.
         });
 
         console.log(
-            `Commentary generated for ball ${ball.seq}`
+            `Local commentary generated for ball ${ball.seq}: ${scoreboard.totalRuns}/${scoreboard.wickets}`
         );
 
     } catch (error) {

@@ -329,32 +329,25 @@ const startBallSimulator = async (io) => {
                 `Batting: ${battingTeam}`
             );
 
+            generateCommentary(
+                io,
+                ballData,
+                {
+                    totalRuns: currentMatch.totalRuns,
+                    wickets: currentMatch.wickets,
+                    legalBalls: currentMatch.legalBalls
+                }
+            ).catch((error) => {
+                console.error(
+                    "Commentary generation error:",
+                    error.message
+                );
+            });
+
             const overCompleted =
                 outcome.isLegal &&
                 currentMatch.legalBalls > 0 &&
                 currentMatch.legalBalls % 6 === 0;
-
-            const importantEvent =
-                outcome.isWicket ||
-                outcome.runs === 4 ||
-                outcome.runs === 6;
-
-            if (importantEvent || overCompleted) {
-                generateCommentary(
-                    io,
-                    ballData,
-                    {
-                        totalRuns: currentMatch.totalRuns,
-                        wickets: currentMatch.wickets,
-                        legalBalls: currentMatch.legalBalls
-                    }
-                ).catch((error) => {
-                    console.error(
-                        "Commentary generation error:",
-                        error.message
-                    );
-                });
-            }
 
             if (overCompleted) {
                 try {
