@@ -1,14 +1,14 @@
 
-const blockedPatterns = [
-    /\b(kill yourself|go die|i will kill you)\b/i,
-    /\b(nigger|faggot)\b/i,
-    /\b(fuck you|motherfucker|son of a bitch)\b/i,
-    /\b(rape threat|sexual assault threat)\b/i
+const personalInsultPatterns = [
+    /\b(you|he|she|they|that player|this player)\s+(is|are)\s+(ugly|stupid|idiot|worthless|useless|disgusting|moron)\b/i,
+    /\b(ugly|stupid|idiot|moron|worthless|useless)\s+(person|player|fan|idiot)\b/i,
+    /\b(shut up|piece of shit|son of a bitch|motherfucker)\b/i,
+    /\b(go die|kill yourself|i will kill you)\b/i
 ];
 
-const suspiciousPatterns = [
-    /\b(threaten|threatening|terrorist|bomb threat)\b/i,
-    /\b(hate speech|racial slur)\b/i
+const hatePatterns = [
+    /\b(nigger|faggot)\b/i,
+    /\b(racial slur|hate speech)\b/i
 ];
 
 const classifyMessage = async (message) => {
@@ -16,24 +16,24 @@ const classifyMessage = async (message) => {
         throw new Error("Invalid message");
     }
 
-    const cleanText = message.trim();
+    const cleanText = message.trim().toLowerCase();
 
-    for (const pattern of blockedPatterns) {
+    for (const pattern of hatePatterns) {
         if (pattern.test(cleanText)) {
             return {
                 category: "FLAGGED",
                 scores: {},
-                reason: "Potentially abusive content"
+                reason: "Hateful or discriminatory language"
             };
         }
     }
 
-    for (const pattern of suspiciousPatterns) {
+    for (const pattern of personalInsultPatterns) {
         if (pattern.test(cleanText)) {
             return {
-                category: "UNCERTAIN",
+                category: "FLAGGED",
                 scores: {},
-                reason: "Needs review"
+                reason: "Personal insult or abusive language"
             };
         }
     }
@@ -41,7 +41,7 @@ const classifyMessage = async (message) => {
     return {
         category: "SAFE",
         scores: {},
-        reason: "No blocked patterns detected"
+        reason: "No abusive pattern detected"
     };
 };
 
