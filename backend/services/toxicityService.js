@@ -1,36 +1,56 @@
 
-const personalInsultPatterns = [
-    // Direct personal insults
-    /\b(you|he|she|they|this person|that person|this player|that player)\s+(is|are|was|were)\s+(ugly|stupid|idiot|worthless|useless|disgusting|moron|fool|dumb|pathetic)\b/i,
+let classifierPromise = null;
 
-    // Named person followed by an insult:
-    // Kohli is ugly
-    // Virat Kohli is stupid
-    // Rohit Sharma was useless
-    /\b[\p{L}\p{N}_'-]+(?:\s+[\p{L}\p{N}_'-]+){0,2}\s+(is|are|was|were)\s+(ugly|stupid|idiot|worthless|useless|disgusting|moron|fool|dumb|pathetic)\b/iu,
+const MODEL_NAME = "Xenova/toxic-bert";
 
-    // Named person with looks/behavior insults:
-    // Kohli looks ugly
-    // Rohit acts stupid
-    /\b[\p{L}\p{N}_'-]+(?:\s+[\p{L}\p{N}_'-]+){0,2}\s+(looks|look|acts|act|seems|seem)\s+(ugly|stupid|idiotic|disgusting|pathetic)\b/iu,
+const TOXIC_LABELS = new Set([
+    "toxic",
+    "severe_toxic",
+    "obscene",
+    "threat",
+    "insult",
+    "identity_hate"
+]);
 
-    // Direct insults
-    /\b(ugly|stupid|idiot|moron|worthless|useless|disgusting|fool|dumb|pathetic)\s+(person|player|fan|batter|bowler)\b/i,
+const TOXICITY_THRESHOLD = 0.70;
 
-    // Abusive expressions
-    /\b(shut up|piece of shit|son of a bitch|motherfucker)\b/i,
+const getClassifier = async () => {
+    if (!classifierPromise) {
+        classifierPromise = (async () => {
+            const { pipeline, env } = await import(
+                "@huggingface/transformers"
+            );
 
-    // Threats and harmful language
-    /\b(go die|kill yourself|i will kill you)\b/i
-];
+            env.allowLocalModels = false;
+            env.useBrowserCache = false;
 
-const hatePatterns = [
-    /\b(nigger|faggot)\b/i,
-    /\b(racial slur|hate speech)\b/i
-];
+            console.log("Loading quantized local toxicity model...");
+
+            const model = await pipeline(
+                "text-classification",
+                MODEL_NAME,
+                {
+                    dtype: "q8"
+                }
+            );
+
+            console.log("Quantized toxicity model loaded");
+
+            return model;
+        })().catch((error) => {
+            classifierPromise = null;
+            throw error;
+        });
+    }
+
+    return classifierPromise;
+};
 
 const classifyMessage = async (message) => {
-    if (typeof message !== "string" || !message.trim()) {
+    if (
+        typeof message !== "string" ||
+        !message.trim()
+    ) {
         throw new Error("Invalid message");
     }
 
@@ -39,31 +59,56 @@ const classifyMessage = async (message) => {
         .replace(/\s+/g, " ")
         .trim();
 
-    for (const pattern of hatePatterns) {
-        if (pattern.test(cleanText)) {
-            return {
-                category: "FLAGGED",
-                scores: {},
-                reason: "Hateful or discriminatory language"
-            };
+    const classifier = await getClassifier();
+
+    const results = await classifier(cleanText, {
+        top_k: null
+    });
+
+    if (!Array.isArray(results) || results.length === 0) {
+        throw new Error("NLP model returned no classification");
+    }
+
+    const scores = {};
+
+    for (const result of results) {
+        const label = String(result.label || "").toLowerCase();
+
+        if (TOXIC_LABELS.has(label)) {
+            scores[label] = Number(result.score);
         }
     }
 
-    for (const pattern of personalInsultPatterns) {
-        if (pattern.test(cleanText)) {
-            return {
-                category: "FLAGGED",
-                scores: {},
-                reason: "Personal insult or abusive language"
-            };
-        }
+    if (Object.keys(scores).length === 0) {
+        throw new Error("Unexpected NLP classification labels");
+    }
+
+    const toxicScore = scores.toxic || 0;
+
+    const flagged = Object.entries(scores).some(
+        ([label, score]) =>
+            label !== "toxic" &&
+            score >= TOXICITY_THRESHOLD
+    );
+
+    if (toxicScore >= TOXICITY_THRESHOLD || flagged) {
+        return {
+            category: "FLAGGED",
+            scores,
+            reason: "Toxicity detected by local NLP model"
+        };
     }
 
     return {
         category: "SAFE",
-        scores: {},
-        reason: "No abusive pattern detected"
+        scores,
+        reason: "No toxicity score exceeded the threshold"
     };
+};
+
+classifyMessage.initialize = async () => {
+    await getClassifier();
+    return true;
 };
 
 module.exports = classifyMessage;

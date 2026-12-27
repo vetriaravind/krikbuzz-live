@@ -13,6 +13,8 @@ const matchRoutes = require("./routes/matchRoutes");
 const chatRoutes = require("./routes/chatRoutes");
 
 const startBallSimulator = require("./services/ballSimulator");
+const classifyMessage = require("./services/toxicityService");
+
 const Ball = require("./models/Ball");
 
 const { verifyToken } = require("./middleware/authMiddleware");
@@ -184,6 +186,22 @@ const startServer = async () => {
         server.listen(PORT, () => {
             console.log(`Server running on port ${PORT}`);
             console.log("Socket.IO ready");
+
+            // Load NLP independently of live match services.
+            classifyMessage.initialize()
+                .then(() => {
+                    console.log("Fan Zone NLP is ready");
+                })
+                .catch((error) => {
+                    console.error(
+                        "Fan Zone NLP initialization failed:",
+                        error.message
+                    );
+
+                    console.error(
+                        "Fan Zone messages will be rejected until NLP is available."
+                    );
+                });
         });
 
     } catch (err) {
