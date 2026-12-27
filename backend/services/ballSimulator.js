@@ -1,3 +1,4 @@
+
 const Match = require("../models/Match");
 const Ball = require("../models/Ball");
 
@@ -67,7 +68,6 @@ const startBallSimulator = async (io) => {
         console.log("Existing match toss initialized");
     }
 
-    // Synchronize sequence counter with the latest saved ball.
     const latestBall = await Ball.findOne({
         matchId: "demo"
     })
@@ -143,7 +143,6 @@ const startBallSimulator = async (io) => {
                 return;
             }
 
-            // Check the latest saved ball again before reserving a sequence.
             const latestSavedBall = await Ball.findOne({
                 matchId: "demo"
             })
@@ -164,7 +163,6 @@ const startBallSimulator = async (io) => {
                 }
             );
 
-            // Start a new innings after 20 overs or 10 wickets.
             if (
                 currentMatch.legalBalls >= 120 ||
                 currentMatch.wickets >= 10
@@ -206,7 +204,6 @@ const startBallSimulator = async (io) => {
                 Math.floor(Math.random() * outcomes.length)
             ];
 
-            // Atomically reserve the next sequence number.
             const reservedMatch = await Match.findOneAndUpdate(
                 { matchId: "demo" },
                 {
@@ -215,7 +212,7 @@ const startBallSimulator = async (io) => {
                     }
                 },
                 {
-                    new: true
+                    returnDocument: "after"
                 }
             );
 
@@ -256,7 +253,6 @@ const startBallSimulator = async (io) => {
                 isWicket: outcome.isWicket
             });
 
-            // Update scoreboard.
             currentMatch.totalRuns +=
                 outcome.runs + outcome.extras;
 
@@ -333,27 +329,32 @@ const startBallSimulator = async (io) => {
                 `Batting: ${battingTeam}`
             );
 
-            // AI commentary runs independently.
-            generateCommentary(
-                io,
-                ballData,
-                {
-                    totalRuns: currentMatch.totalRuns,
-                    wickets: currentMatch.wickets,
-                    legalBalls: currentMatch.legalBalls
-                }
-            ).catch((error) => {
-                console.error(
-                    "Commentary generation error:",
-                    error.message
-                );
-            });
-
-            // Score predictions after a completed over.
             const overCompleted =
                 outcome.isLegal &&
                 currentMatch.legalBalls > 0 &&
                 currentMatch.legalBalls % 6 === 0;
+
+            const importantEvent =
+                outcome.isWicket ||
+                outcome.runs === 4 ||
+                outcome.runs === 6;
+
+            if (importantEvent || overCompleted) {
+                generateCommentary(
+                    io,
+                    ballData,
+                    {
+                        totalRuns: currentMatch.totalRuns,
+                        wickets: currentMatch.wickets,
+                        legalBalls: currentMatch.legalBalls
+                    }
+                ).catch((error) => {
+                    console.error(
+                        "Commentary generation error:",
+                        error.message
+                    );
+                });
+            }
 
             if (overCompleted) {
                 try {
