@@ -2,16 +2,14 @@
 let classifierPromise = null;
 
 const MODEL_NAME = "Xenova/toxic-bert";
+const CLASSIFICATION_TIMEOUT = 12000;
 
 const getClassifier = async () => {
     if (!classifierPromise) {
         classifierPromise = (async () => {
             const { pipeline } = await import("@huggingface/transformers");
 
-            return await pipeline(
-                "text-classification",
-                MODEL_NAME
-            );
+            return pipeline("text-classification", MODEL_NAME);
         })().catch((error) => {
             classifierPromise = null;
             throw error;
@@ -21,17 +19,37 @@ const getClassifier = async () => {
     return classifierPromise;
 };
 
-const classifyMessage = async (message) => {
-    const classifier = await getClassifier();
+const withTimeout = (promise, timeout, message) => {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            setTimeout(() => reject(new Error(message)), timeout);
+        })
+    ]);
+};
 
-    const results = await classifier(message, {
-        top_k: null
-    });
+const classifyMessage = async (message) => {
+    if (typeof message !== "string" || !message.trim()) {
+        throw new Error("Invalid message for moderation");
+    }
+
+    const classifier = await withTimeout(
+        getClassifier(),
+        CLASSIFICATION_TIMEOUT,
+        "Toxicity model initialization timed out"
+    );
+
+    const results = await withTimeout(
+        classifier(message.trim(), { top_k: null }),
+        CLASSIFICATION_TIMEOUT,
+        "Toxicity classification timed out"
+    );
 
     const scores = {};
 
     for (const result of results) {
-        scores[result.label.toLowerCase()] = result.score;
+        scores[String(result.label).toLowerCase()] =
+            Number(result.score) || 0;
     }
 
     const highRiskThresholds = {
@@ -56,31 +74,28 @@ const classifyMessage = async (message) => {
     let uncertain = false;
 
     for (const [label, score] of Object.entries(scores)) {
-        if (score >= highRiskThresholds[label]) {
+        if (
+            highRiskThresholds[label] !== undefined &&
+            score >= highRiskThresholds[label]
+        ) {
             highRisk = true;
-        } else if (score >= uncertainThresholds[label]) {
+        } else if (
+            uncertainThresholds[label] !== undefined &&
+            score >= uncertainThresholds[label]
+        ) {
             uncertain = true;
         }
     }
 
     if (highRisk) {
-        return {
-            category: "FLAGGED",
-            scores
-        };
+        return { category: "FLAGGED", scores };
     }
 
     if (uncertain) {
-        return {
-            category: "UNCERTAIN",
-            scores
-        };
+        return { category: "UNCERTAIN", scores };
     }
 
-    return {
-        category: "SAFE",
-        scores
-    };
+    return { category: "SAFE", scores };
 };
 
 module.exports = classifyMessage;
