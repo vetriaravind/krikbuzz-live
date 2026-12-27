@@ -1,101 +1,48 @@
 
-let classifierPromise = null;
+const blockedPatterns = [
+    /\b(kill yourself|go die|i will kill you)\b/i,
+    /\b(nigger|faggot)\b/i,
+    /\b(fuck you|motherfucker|son of a bitch)\b/i,
+    /\b(rape threat|sexual assault threat)\b/i
+];
 
-const MODEL_NAME = "Xenova/toxic-bert";
-const CLASSIFICATION_TIMEOUT = 12000;
-
-const getClassifier = async () => {
-    if (!classifierPromise) {
-        classifierPromise = (async () => {
-            const { pipeline } = await import("@huggingface/transformers");
-
-            return pipeline("text-classification", MODEL_NAME);
-        })().catch((error) => {
-            classifierPromise = null;
-            throw error;
-        });
-    }
-
-    return classifierPromise;
-};
-
-const withTimeout = (promise, timeout, message) => {
-    return Promise.race([
-        promise,
-        new Promise((_, reject) => {
-            setTimeout(() => reject(new Error(message)), timeout);
-        })
-    ]);
-};
+const suspiciousPatterns = [
+    /\b(threaten|threatening|terrorist|bomb threat)\b/i,
+    /\b(hate speech|racial slur)\b/i
+];
 
 const classifyMessage = async (message) => {
     if (typeof message !== "string" || !message.trim()) {
-        throw new Error("Invalid message for moderation");
+        throw new Error("Invalid message");
     }
 
-    const classifier = await withTimeout(
-        getClassifier(),
-        CLASSIFICATION_TIMEOUT,
-        "Toxicity model initialization timed out"
-    );
+    const cleanText = message.trim();
 
-    const results = await withTimeout(
-        classifier(message.trim(), { top_k: null }),
-        CLASSIFICATION_TIMEOUT,
-        "Toxicity classification timed out"
-    );
-
-    const scores = {};
-
-    for (const result of results) {
-        scores[String(result.label).toLowerCase()] =
-            Number(result.score) || 0;
-    }
-
-    const highRiskThresholds = {
-        threat: 0.65,
-        identity_hate: 0.65,
-        severe_toxic: 0.65,
-        obscene: 0.75,
-        insult: 0.80,
-        toxic: 0.90
-    };
-
-    const uncertainThresholds = {
-        threat: 0.20,
-        identity_hate: 0.20,
-        severe_toxic: 0.20,
-        obscene: 0.30,
-        insult: 0.35,
-        toxic: 0.35
-    };
-
-    let highRisk = false;
-    let uncertain = false;
-
-    for (const [label, score] of Object.entries(scores)) {
-        if (
-            highRiskThresholds[label] !== undefined &&
-            score >= highRiskThresholds[label]
-        ) {
-            highRisk = true;
-        } else if (
-            uncertainThresholds[label] !== undefined &&
-            score >= uncertainThresholds[label]
-        ) {
-            uncertain = true;
+    for (const pattern of blockedPatterns) {
+        if (pattern.test(cleanText)) {
+            return {
+                category: "FLAGGED",
+                scores: {},
+                reason: "Potentially abusive content"
+            };
         }
     }
 
-    if (highRisk) {
-        return { category: "FLAGGED", scores };
+    for (const pattern of suspiciousPatterns) {
+        if (pattern.test(cleanText)) {
+            return {
+                category: "UNCERTAIN",
+                scores: {},
+                reason: "Needs review"
+            };
+        }
     }
 
-    if (uncertain) {
-        return { category: "UNCERTAIN", scores };
-    }
-
-    return { category: "SAFE", scores };
+    return {
+        category: "SAFE",
+        scores: {},
+        reason: "No blocked patterns detected"
+    };
 };
 
 module.exports = classifyMessage;
